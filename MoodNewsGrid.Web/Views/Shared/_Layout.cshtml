@@ -1,20 +1,41 @@
+@inject NewsRuntime Runtime
 <!DOCTYPE html>
 <html lang="ru">
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Mood News Grid</title>
-    <link rel="stylesheet" href="~/css/site.css" />
+    <meta name="color-scheme" content="light" />
+    <title>@(ViewData["Title"] ?? "Лента") · MoodNewsGrid</title>
+    <link rel="stylesheet" href="~/css/site.css" asp-append-version="true" />
 </head>
 <body>
+    <a class="skip" href="#content">Перейти к содержимому</a>
     <header class="topbar">
-        <a class="logo" href="/">Mood News Grid</a>
-        <form method="post" action="/News/Refresh">
-            <button type="submit" class="btn-refresh">Обновить новости</button>
-        </form>
+        <div class="topbar-inner">
+            <a class="logo" asp-controller="News" asp-action="Index"><span class="brand-mark">M</span><span>Mood<span class="brand-accent">News</span>Grid</span></a>
+            <div class="top-actions">
+                <span class="mode-pill @(Runtime.IsDemo ? "demo" : "live")">@(Runtime.IsDemo ? "Офлайн-демо" : "Live · RSS")</span>
+                <form method="post" asp-controller="News" asp-action="Refresh">
+                    <button type="submit" class="btn btn-refresh">↻ Обновить ленту</button>
+                </form>
+            </div>
+        </div>
     </header>
-    <main class="container">
+    <main id="content" class="container">
+        @if (Runtime.IsDemo)
+        {
+            <div class="demo-banner"><strong>Демонстрация.</strong> Все события вымышлены; стилизация выполняется локально без нейросети, сети и ключа API.</div>
+        }
+        @if (TempData["Success"] is string success)
+        {
+            <div class="notice success" role="status">@success</div>
+        }
+        @if (TempData["Warning"] is string warning)
+        {
+            <div class="notice warning" role="alert">@warning</div>
+        }
         @RenderBody()
     </main>
+    <footer class="footer"><span>MoodNewsGrid · 0.1.0</span><span>Стилистическая версия ≠ подтверждённая новость. Сверяйтесь с оригинальным источником.</span></footer>
 </body>
 </html>

@@ -2,113 +2,137 @@ using Microsoft.EntityFrameworkCore;
 using MoodNewsGrid.Core.Interfaces;
 using MoodNewsGrid.Core.Models;
 using MoodNewsGrid.Infrastructure.Data;
+using Npgsql;
 
 namespace MoodNewsGrid.Infrastructure.Services;
 
-public class NewsService(
+public sealed class NewsService(
     AppDbContext db,
     INewsFetcher fetcher,
     IMoodRewriter rewriter,
-    IFactChecker factChecker) : INewsService
+    IFactChecker factChecker,
+    NewsOperationGate gate) : INewsService
 {
+    private const int PageSize = 12;
+
     public async Task<int> RefreshNewsAsync(CancellationToken ct = default)
     {
-        var fetched = await fetcher.FetchLatestAsync(ct);
-
-        var existingUrls = await db.NewsItems
-            .Select(n => n.SourceUrl)
-            .ToListAsync(ct);
-
-        var newOnes = fetched
-            .Where(n => !existingUrls.Contains(n.SourceUrl))
-            .ToList();
-
-        if (newOnes.Count > 0)
+        await gate.Refresh.WaitAsync(ct);
+        try
         {
-            foreach (var item in newOnes)
+            var fetched = await fetcher.FetchLatestAsync(ct);
+            var candidates = new Dictionary<string, NewsItem>(StringComparer.Ordinal);
+            foreach (var item in fetched)
             {
+                if (!NewsSourcePolicy.TryGetHttpUrl(item.SourceUrl, out var url) ||
+                    string.IsNullOrWhiteSpace(item.Title) || string.IsNullOrWhiteSpace(item.SourceName))
+                    continue;
+                item.SourceUrl = url;
+                item.Title = Limit(item.Title.Trim(), 1000);
+                item.SourceName = Limit(item.SourceName.Trim(), 200);
+                item.OriginalText = Limit(item.OriginalText.Trim(), 6000);
                 item.PublishedAt = item.PublishedAt.ToUniversalTime();
                 item.FetchedAt = item.FetchedAt.ToUniversalTime();
+                candidates.TryAdd(url, item);
             }
-
-            db.NewsItems.AddRange(newOnes);
+            if (candidates.Count == 0) return 0;
+            var urls = candidates.Keys.ToArray();
+            var existing = (await db.NewsItems.AsNoTracking()
+                .Where(n => urls.Contains(n.SourceUrl)).Select(n => n.SourceUrl).ToListAsync(ct))
+                .ToHashSet(StringComparer.Ordinal);
+            var added = candidates.Values.Where(n => !existing.Contains(n.SourceUrl)).ToList();
+            if (added.Count == 0) return 0;
+            db.NewsItems.AddRange(added);
             await db.SaveChangesAsync(ct);
+            return added.Count;
         }
-
-        return newOnes.Count;
+        finally { gate.Refresh.Release(); }
     }
 
-    public async Task<IReadOnlyList<NewsItem>> GetAllAsync(
-        CancellationToken ct = default)
+    public async Task<NewsPage> GetPageAsync(int page, string? search, string? source, CancellationToken ct = default)
     {
-        return await db.NewsItems
-            .Include(n => n.Rewrites)
-            .OrderByDescending(n => n.PublishedAt)
-            .ToListAsync(ct);
-    }
-
-    public Task<NewsItem?> GetByIdAsync(
-        Guid id,
-        CancellationToken ct = default)
-    {
-        return db.NewsItems
-            .Include(n => n.Rewrites)
-            .FirstOrDefaultAsync(n => n.Id == id, ct);
-    }
-
-    public async Task<NewsRewrite> GetOrCreateRewriteAsync(
-        Guid newsItemId,
-        Mood mood,
-        CancellationToken ct = default)
-    {
-        var existing = await db.NewsRewrites
-            .FirstOrDefaultAsync(
-                r => r.NewsItemId == newsItemId && r.Mood == mood,
-                ct);
-
-        if (existing is not null)
-            return existing;
-
-        var newsItem = await db.NewsItems
-            .FirstOrDefaultAsync(n => n.Id == newsItemId, ct)
-            ?? throw new InvalidOperationException("News item not found");
-
-        string rewrittenText;
-
-        // Для нейтрального настроения используем оригинал.
-        if (mood == Mood.Neutral)
+        var query = db.NewsItems.AsNoTracking();
+        if (!string.IsNullOrWhiteSpace(search))
         {
-            rewrittenText = newsItem.OriginalText;
+            var term = Limit(search.Trim(), 100).ToLowerInvariant();
+            query = query.Where(n => n.Title.ToLower().Contains(term) ||
+                n.OriginalText.ToLower().Contains(term));
         }
-        else
-        {
-            rewrittenText = await rewriter.RewriteAsync(
-            newsItem.Title,
-            newsItem.OriginalText,
-            mood,
-            ct);
-        }
-
-        var check = factChecker.Check(
-            newsItem.OriginalText,
-            rewrittenText);
-
-        var rewrite = new NewsRewrite
-        {
-            NewsItemId = newsItemId,
-            Mood = mood,
-            RewrittenText = rewrittenText,
-            FactsCheckPassed = check.Passed,
-            FactsCheckIssues = check.MissingFacts.Count > 0
-                ? string.Join("; ", check.MissingFacts)
-                : null,
-            CreatedAt = DateTimeOffset.UtcNow
-        };
-
-        db.NewsRewrites.Add(rewrite);
-
-        await db.SaveChangesAsync(ct);
-
-        return rewrite;
+        if (!string.IsNullOrWhiteSpace(source))
+            query = query.Where(n => n.SourceName == source);
+        var total = await query.CountAsync(ct);
+        page = Math.Clamp(page, 1, Math.Max(1, (int)Math.Ceiling(total / (double)PageSize)));
+        var items = await query.Include(n => n.Rewrites)
+            .OrderByDescending(n => n.PublishedAt).ThenBy(n => n.Id)
+            .Skip((page - 1) * PageSize).Take(PageSize).ToListAsync(ct);
+        foreach (var item in items) Recheck(item);
+        return new NewsPage(items, page, PageSize, total);
     }
+
+    public async Task<IReadOnlyList<string>> GetSourcesAsync(CancellationToken ct = default)
+        => await db.NewsItems.AsNoTracking().Select(n => n.SourceName).Distinct().OrderBy(n => n).ToListAsync(ct);
+
+    public async Task<NewsItem?> GetByIdAsync(Guid id, CancellationToken ct = default)
+    {
+        var item = await db.NewsItems.AsNoTracking().Include(n => n.Rewrites).FirstOrDefaultAsync(n => n.Id == id, ct);
+        if (item is not null) Recheck(item);
+        return item;
+    }
+
+    private void Recheck(NewsItem item)
+    {
+        foreach (var rewrite in item.Rewrites.Where(r => r.Mood != Mood.Neutral))
+        {
+            var check = factChecker.Check(item.Title + "\n" + item.OriginalText, rewrite.RewrittenText);
+            rewrite.FactsCheckPassed = check.Passed;
+            rewrite.FactsCheckIssues = check.MissingFacts.Count > 0 ? string.Join("; ", check.MissingFacts) : null;
+        }
+    }
+
+    public async Task<NewsRewrite> GetOrCreateRewriteAsync(Guid newsItemId, Mood mood, CancellationToken ct = default)
+    {
+        if (!Enum.IsDefined(mood)) throw new ArgumentOutOfRangeException(nameof(mood));
+        var mutex = gate.For(newsItemId, (int)mood);
+        await mutex.WaitAsync(ct);
+        try
+        {
+            var existing = await db.NewsRewrites.AsNoTracking()
+                .FirstOrDefaultAsync(r => r.NewsItemId == newsItemId && r.Mood == mood, ct);
+            if (existing is not null && mood != Mood.Neutral) return existing;
+
+            var item = await db.NewsItems.AsNoTracking().FirstOrDefaultAsync(n => n.Id == newsItemId, ct)
+                ?? throw new KeyNotFoundException("Новость не найдена.");
+            // A neutral view is simply the source excerpt; never generate or persist a rewrite.
+            if (mood == Mood.Neutral)
+                return new NewsRewrite { NewsItemId = item.Id, Mood = mood, RewrittenText = item.OriginalText, FactsCheckPassed = true };
+
+            var rewrittenText = await rewriter.RewriteAsync(item.Title, item.OriginalText, mood, ct);
+            if (string.IsNullOrWhiteSpace(rewrittenText)) throw new LlmUnavailableException("Провайдер вернул пустой текст.");
+            var original = item.Title + "\n" + item.OriginalText;
+            var check = factChecker.Check(original, rewrittenText);
+            var rewrite = new NewsRewrite
+            {
+                NewsItemId = item.Id, Mood = mood, RewrittenText = rewrittenText,
+                FactsCheckPassed = check.Passed,
+                FactsCheckIssues = check.MissingFacts.Count > 0 ? string.Join("; ", check.MissingFacts) : null,
+                CreatedAt = DateTimeOffset.UtcNow
+            };
+            db.NewsRewrites.Add(rewrite);
+            try
+            {
+                await db.SaveChangesAsync(ct);
+            }
+            catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
+            {
+                // Another process may have won the DB insert. A single process also prevents duplicate provider calls.
+                db.Entry(rewrite).State = EntityState.Detached;
+                return await db.NewsRewrites.AsNoTracking()
+                    .SingleAsync(r => r.NewsItemId == item.Id && r.Mood == mood, ct);
+            }
+            return rewrite;
+        }
+        finally { mutex.Release(); }
+    }
+
+    private static string Limit(string value, int limit) => value.Length <= limit ? value : value[..limit];
 }

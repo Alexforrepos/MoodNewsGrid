@@ -1,87 +1,96 @@
-@model IReadOnlyList<NewsItem>
-
+@model NewsIndexViewModel
 @{
-    var selectedMood = (Mood)ViewBag.SelectedMood;
-    var allMoods = (Mood[])ViewBag.AllMoods;
-
-    var rewrites =
-        (Dictionary<Guid, NewsRewrite?>)ViewBag.Rewrites;
-
-    var rateLimited = (bool)ViewBag.RateLimited;
+    ViewData["Title"] = "Лента";
 }
-
-<nav class="mood-switcher">
-    @foreach (var mood in allMoods)
+<section class="hero">
+    <p class="eyebrow"><span class="dot"></span> НОВОСТИ В ДРУГОЙ ИНТОНАЦИИ</p>
+    <h1>Одна новость.<br /><em>Разные настроения.</em></h1>
+    <p class="lead">Выбери тон чтения. Оригинальные RSS-анонсы остаются рядом, а новые версии создаются только по твоему запросу.</p>
+    <div class="hero-stat"><span>@Model.Page.TotalCount</span> материалов в ленте</div>
+</section>
+<nav class="mood-switcher" aria-label="Настроение">
+    @foreach (var mood in Enum.GetValues<Mood>())
     {
-        var isActive = mood == selectedMood ? "active" : "";
-
-        <a class="mood-btn @isActive"
-           href="@Url.Action("Index", new { mood })">
-            @mood
+        <a class="mood-btn @(mood == Model.Mood ? "active" : "")" aria-current="@(mood == Model.Mood ? "page" : null)"
+           asp-action="Index" asp-route-mood="@mood" asp-route-search="@Model.Search" asp-route-source="@Model.Source">
+            @MoodLabels.Label(mood)
         </a>
     }
 </nav>
-
-@if (rateLimited)
+<form class="filters" method="get" asp-action="Index">
+    <input type="hidden" name="mood" value="@Model.Mood" />
+    <div class="field">
+        <label for="search">Поиск по заголовку и описанию</label>
+        <input id="search" type="search" name="search" value="@Model.Search" placeholder="Найти новость…" maxlength="100" />
+    </div>
+    <div class="field source-field">
+        <label for="source">Источник</label>
+        <select id="source" name="source">
+            <option value="">Все источники</option>
+            @foreach (var source in Model.Sources)
+            {
+                <option value="@source" selected="@(source == Model.Source ? "selected" : null)">@source</option>
+            }
+        </select>
+    </div>
+    <button class="btn btn-primary" type="submit">Найти</button>
+    @if (Model.Search.Length > 0 || Model.Source.Length > 0)
+    {
+        <a class="clear-filter" asp-action="Index" asp-route-mood="@Model.Mood">Сбросить</a>
+    }
+</form>
+<div class="section-heading"><h2>Лента</h2><span>@Model.Page.TotalCount материалов · @MoodLabels.Label(Model.Mood)</span></div>
+@if (Model.Page.Items.Count == 0)
 {
-    <div class="rate-limit-warning">
-        ⚠ Достигнут лимит запросов к LLM (OpenRouter вернул 429 Too Many Requests).
-        Часть новостей ниже показана в оригинальном тексте вместо переписанного —
-        попробуйте обновить страницу через минуту-другую, уже сгенерированные
-        рерайты подтянутся из кэша мгновенно.
+    <section class="empty-state"><h3>Пока ничего не найдено</h3><p>Сбросьте фильтры или обновите ленту. Обновление не вызывает генерацию текста.</p></section>
+}
+else
+{
+    <div class="news-grid">
+        @foreach (var item in Model.Page.Items)
+        {
+            var rewrite = Model.Mood == Mood.Neutral ? null : item.Rewrites.FirstOrDefault(r => r.Mood == Model.Mood);
+            var usable = rewrite is not null && rewrite.FactsCheckPassed;
+            var text = usable ? rewrite!.RewrittenText : item.OriginalText;
+            var excerpt = text.Length > 210 ? text[..210] + "…" : text;
+            <article class="news-card">
+                <div class="card-meta"><span class="source-tag">@item.SourceName</span><time datetime="@item.PublishedAt.ToString("O")">@item.PublishedAt.ToString("dd.MM · HH:mm") UTC</time></div>
+                <h3><a asp-action="Details" asp-route-id="@item.Id" asp-route-mood="@Model.Mood">@item.Title</a></h3>
+                <p class="news-excerpt">@excerpt</p>
+                <div class="card-bottom">
+                    @if (Model.Mood == Mood.Neutral)
+                    {
+                        <span class="status-chip">Исходный анонс</span>
+                    }
+                    else if (usable)
+                    {
+                        <span class="status-chip accent">Сохранённая версия</span>
+                    }
+                    else if (rewrite is not null)
+                    {
+                        <span class="status-chip caution">Нужна сверка · оригинал</span>
+                    }
+                    else
+                    {
+                        <span class="status-chip">Версии ещё нет · оригинал</span>
+                    }
+                    <a class="read-more" asp-action="Details" asp-route-id="@item.Id" asp-route-mood="@Model.Mood">Читать →</a>
+                </div>
+            </article>
+        }
     </div>
 }
-
-@if (Model.Count == 0)
+@if (Model.Page.TotalPages > 1)
 {
-    <p class="empty-state">
-        Пока нет новостей. Нажмите «Обновить новости» вверху,
-        чтобы подтянуть их из RSS-источников.
-    </p>
+    <nav class="pagination" aria-label="Страницы">
+        @if (Model.Page.Page > 1)
+        {
+            <a class="btn" asp-action="Index" asp-route-page="@(Model.Page.Page - 1)" asp-route-mood="@Model.Mood" asp-route-source="@Model.Source" asp-route-search="@Model.Search">← Назад</a>
+        }
+        <span>Страница @Model.Page.Page из @Model.Page.TotalPages</span>
+        @if (Model.Page.Page < Model.Page.TotalPages)
+        {
+            <a class="btn" asp-action="Index" asp-route-page="@(Model.Page.Page + 1)" asp-route-mood="@Model.Mood" asp-route-source="@Model.Source" asp-route-search="@Model.Search">Далее →</a>
+        }
+    </nav>
 }
-
-<div class="news-grid">
-    @foreach (var item in Model)
-    {
-        var rewrite = rewrites[item.Id];
-
-        // Если рерайта нет (не успели сгенерировать из-за лимита) — показываем оригинал.
-        var text = rewrite?.RewrittenText ?? item.OriginalText;
-
-        var excerpt = text.Length > 160
-            ? text[..160] + "…"
-            : text;
-
-        <a class="news-card"
-           href="@Url.Action(
-               "Details",
-               new
-               {
-                   id = item.Id,
-                   mood = selectedMood
-               })">
-
-            <div class="news-source">
-                @item.SourceName ·
-                @item.PublishedAt.ToString("dd.MM.yyyy HH:mm")
-            </div>
-
-            <h3 class="news-title">
-                @item.Title
-            </h3>
-
-            <p class="news-excerpt">
-                @excerpt
-            </p>
-
-            @if (rewrite is null)
-            {
-                <div class="news-mood pending">оригинал (лимит API)</div>
-            }
-            else
-            {
-                <div class="news-mood">@selectedMood</div>
-            }
-        </a>
-    }
-</div>

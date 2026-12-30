@@ -1,62 +1,61 @@
-@model NewsItem
+@model NewsDetailViewModel
 @{
-    var selectedMood = (Mood)ViewBag.SelectedMood;
-    var allMoods = (Mood[])ViewBag.AllMoods;
-    var rewrite = (NewsRewrite?)ViewBag.Rewrite;
-    var rateLimited = (bool)ViewBag.RateLimited;
-    var retryAfterSeconds = (double?)ViewBag.RetryAfterSeconds;
+    ViewData["Title"] = Model.Item.Title;
 }
-
-<a class="back-link" href="@Url.Action("Index", new { mood = selectedMood })">&larr; Назад к гриду</a>
-
-<nav class="mood-switcher">
-    @foreach (var mood in allMoods)
+<a class="back-link" asp-action="Index" asp-route-mood="@Model.Mood">← Ко всей ленте</a>
+<section class="detail-hero">
+    <div class="card-meta"><span class="source-tag">@Model.Item.SourceName</span><time datetime="@Model.Item.PublishedAt.ToString("O")">@Model.Item.PublishedAt.ToString("dd.MM.yyyy · HH:mm") UTC</time></div>
+    <h1>@Model.Item.Title</h1>
+    @if (!Model.IsDemo && NewsSourcePolicy.TryGetHttpUrl(Model.Item.SourceUrl, out var sourceUrl))
     {
-        var isActive = mood == selectedMood ? "active" : "";
-        <a class="mood-btn @isActive" href="@Url.Action("Details", new { id = Model.Id, mood })">@mood</a>
+        <a class="source-link" href="@sourceUrl" target="_blank" rel="noopener noreferrer">Перейти к источнику ↗</a>
+    }
+    else if (Model.IsDemo)
+    {
+        <span class="source-link">Вымышленный пример · внешнего источника нет</span>
+    }
+</section>
+<nav class="mood-switcher" aria-label="Настроение">
+    @foreach (var mood in Enum.GetValues<Mood>())
+    {
+        <a class="mood-btn @(mood == Model.Mood ? "active" : "")" aria-current="@(mood == Model.Mood ? "page" : null)" asp-action="Details" asp-route-id="@Model.Item.Id" asp-route-mood="@mood">@MoodLabels.Label(mood)</a>
     }
 </nav>
-
-<h1 class="detail-title">@Model.Title</h1>
-<div class="detail-meta">
-    <span>@Model.SourceName · @Model.PublishedAt.ToString("dd.MM.yyyy HH:mm")</span>
-    <a href="@Model.SourceUrl" target="_blank" rel="noopener">Оригинал источника &#8599;</a>
-</div>
-
-@if (rateLimited)
+@if (Model.Mood == Mood.Neutral)
 {
-    <div class="rate-limit-warning">
-        ⚠ Лимит запросов к LLM исчерпан (OpenRouter вернул 429 Too Many Requests).
-        Переписанный текст для настроения «@selectedMood» пока не удалось сгенерировать —
-        ниже показан оригинал вместо рерайта.
-        @if (retryAfterSeconds is not null)
-        {
-            <text>Провайдер просит подождать ~@Math.Ceiling(retryAfterSeconds.Value) сек. и попробовать снова.</text>
-        }
-        else
-        {
-            <text>Попробуйте обновить страницу через минуту-другую.</text>
-        }
+    <section class="reading-panel"><p class="eyebrow">БЕЗ ИЗМЕНЕНИЙ</p><h2>Исходный RSS-анонс</h2><p class="article-text">@Model.Item.OriginalText</p></section>
+}
+else
+{
+    <div class="compare-grid">
+        <section class="reading-panel">
+            <p class="eyebrow">ИСТОЧНИК</p><h2>Исходный анонс</h2>
+            <p class="article-text">@Model.Item.OriginalText</p>
+        </section>
+        <section class="reading-panel rewritten">
+            <p class="eyebrow">@(Model.IsDemo ? "ЛОКАЛЬНАЯ ДЕМОНСТРАЦИЯ" : "СТИЛИЗАЦИЯ ИИ")</p>
+            <h2>@MoodLabels.Label(Model.Mood)</h2>
+            @if (Model.Rewrite is null)
+            {
+                <p>Этой версии ещё нет. Для её создания нажмите кнопку. Открытие страницы не запускает генерацию.</p>
+                <form method="post" asp-action="Generate" asp-route-id="@Model.Item.Id" asp-route-mood="@Model.Mood">
+                    <button class="btn btn-primary" type="submit">@(Model.IsDemo ? "Показать демоверсию" : "Создать версию")</button>
+                </form>
+                <p class="muted">@(Model.IsDemo ? "Без внешних запросов." : "Один запрос к выбранной модели; результат сохраняется для повторного чтения.")</p>
+            }
+            else
+            {
+                @if (Model.Rewrite.FactsCheckPassed)
+                {
+                    <div class="notice success">✓ Текстовая эвристика не выявила расхождений в проверенных элементах. Это не подтверждение истинности фактов.</div>
+                }
+                else
+                {
+                    <div class="notice warning">⚠ Текст требует ручной сверки: @Model.Rewrite.FactsCheckIssues. Используйте исходный анонс как основной.</div>
+                }
+                <p class="article-text">@Model.Rewrite.RewrittenText</p>
+                <span class="status-chip accent">Из кэша · повторный запрос не нужен</span>
+            }
+        </section>
     </div>
 }
-else if (rewrite is not null && !rewrite.FactsCheckPassed)
-{
-    <div class="facts-warning">
-        ⚠ Проверка фактов не пройдена полностью. Возможно расхождение: @rewrite.FactsCheckIssues
-    </div>
-}
-else if (rewrite is not null)
-{
-    <div class="facts-ok">✓ Факты (числа, имена, места, цитаты) сверены с оригиналом</div>
-}
-
-<div class="compare-grid">
-    <div class="compare-col">
-        <h4>Оригинал</h4>
-        <p>@Model.OriginalText</p>
-    </div>
-    <div class="compare-col">
-        <h4>Переписано: @selectedMood</h4>
-        <p>@(rewrite?.RewrittenText ?? Model.OriginalText)</p>
-    </div>
-</div>

@@ -1,52 +1,87 @@
+using System.Threading.RateLimiting;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
 using MoodNewsGrid.Core.Interfaces;
 using MoodNewsGrid.Infrastructure.Data;
 using MoodNewsGrid.Infrastructure.Services;
+using MoodNewsGrid.Web.Models;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddControllersWithViews();
-
-builder.Services.AddDbContext<AppDbContext>(opt =>
-    opt.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
-
-// Публичные RSS-источники реальных новостей.
-// Можно дополнить/заменить любыми другими открытыми RSS без изменения кода.
-builder.Services.AddSingleton<IEnumerable<RssFeedSource>>(_ => new List<RssFeedSource>
+var mode = builder.Configuration["News:Mode"] ?? "Demo";
+var demo = mode.Equals("Demo", StringComparison.OrdinalIgnoreCase);
+if (!demo && !mode.Equals("Live", StringComparison.OrdinalIgnoreCase))
+    throw new InvalidOperationException("News:Mode must be Demo or Live.");
+builder.Services.AddSingleton(new NewsRuntime(demo));
+builder.Services.AddControllersWithViews(options => options.Filters.Add(new AutoValidateAntiforgeryTokenAttribute()));
+builder.Services.AddRateLimiter(options =>
 {
-    new() { Name = "Lenta.ru", Url = "https://lenta.ru/rss/news" },
-    new() { Name = "РИА Новости", Url = "https://ria.ru/export/rss2/archive/index.xml" },
-    new() { Name = "Habr", Url = "https://habr.com/ru/rss/all/all/" }
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.AddFixedWindowLimiter("generate", o =>
+    {
+        o.PermitLimit = demo ? 60 : 4;
+        o.Window = TimeSpan.FromMinutes(1);
+        o.QueueLimit = 0;
+    });
+    options.AddFixedWindowLimiter("refresh", o =>
+    {
+        o.PermitLimit = demo ? 20 : 2;
+        o.Window = TimeSpan.FromMinutes(1);
+        o.QueueLimit = 0;
+    });
 });
-
-builder.Services.AddHttpClient<INewsFetcher, RssNewsFetcher>();
-
-builder.Services.Configure<LlmOptions>(builder.Configuration.GetSection("Llm"));
-builder.Services.AddSingleton(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<LlmOptions>>().Value);
-builder.Services.AddHttpClient<IMoodRewriter, LlmMoodRewriter>();
-
+builder.Services.AddSingleton<NewsOperationGate>();
 builder.Services.AddScoped<IFactChecker, RegexFactChecker>();
 builder.Services.AddScoped<INewsService, NewsService>();
 
-var app = builder.Build();
-
-// Применяем миграции автоматически при старте — удобно для тестового задания и docker compose up.
-using (var scope = app.Services.CreateScope())
+if (demo)
 {
-    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-    db.Database.Migrate();
+    builder.Services.AddDbContext<AppDbContext>(opt => opt.UseInMemoryDatabase("moodnews-demo"));
+    builder.Services.AddSingleton<INewsFetcher, DemoNewsFetcher>();
+    builder.Services.AddSingleton<IMoodRewriter, DemoMoodRewriter>();
+}
+else
+{
+    var connection = builder.Configuration.GetConnectionString("Default");
+    if (string.IsNullOrWhiteSpace(connection))
+        throw new InvalidOperationException("Set ConnectionStrings:Default for Live mode.");
+    builder.Services.AddDbContext<AppDbContext>(opt => opt.UseNpgsql(connection));
+    builder.Services.AddSingleton<IEnumerable<RssFeedSource>>(_ => new List<RssFeedSource>
+    {
+        new() { Name = "Lenta.ru", Url = "https://lenta.ru/rss/news" },
+        new() { Name = "РИА Новости", Url = "https://ria.ru/export/rss2/archive/index.xml" },
+        new() { Name = "Habr", Url = "https://habr.com/ru/rss/all/all/" }
+    });
+    builder.Services.AddHttpClient<INewsFetcher, RssNewsFetcher>(c => c.Timeout = TimeSpan.FromSeconds(20))
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
+    builder.Services.Configure<LlmOptions>(builder.Configuration.GetSection("Llm"));
+    builder.Services.AddSingleton(sp => sp.GetRequiredService<Microsoft.Extensions.Options.IOptions<LlmOptions>>().Value);
+    builder.Services.AddSingleton<LlmRequestBudget>();
+    builder.Services.AddHttpClient<IMoodRewriter, LlmMoodRewriter>(c => c.Timeout = TimeSpan.FromSeconds(40))
+        .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 }
 
-// if (!app.Environment.IsDevelopment())
-// {
-//     app.UseExceptionHandler("/Home/Error");
-// }
+var app = builder.Build();
+await using (var scope = app.Services.CreateAsyncScope())
+{
+    var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+    if (demo)
+        await scope.ServiceProvider.GetRequiredService<INewsService>().RefreshNewsAsync();
+    else
+        await db.Database.MigrateAsync();
+}
 
+app.UseExceptionHandler("/error");
 app.UseStaticFiles();
 app.UseRouting();
-
-app.MapControllerRoute(
-    name: "default",
-    pattern: "{controller=News}/{action=Index}/{id?}");
-
+app.UseRateLimiter();
+app.Map("/error", () => Results.Problem("Не удалось обработать запрос. Попробуйте позднее.", statusCode: 500));
+app.MapGet("/health", async (AppDbContext db, NewsRuntime runtime, CancellationToken ct) =>
+    await db.Database.CanConnectAsync(ct)
+        ? Results.Ok(new { status = "healthy", mode = runtime.IsDemo ? "demo" : "live" })
+        : Results.StatusCode(503));
+app.MapControllerRoute("default", "{controller=News}/{action=Index}/{id?}");
 app.Run();
+
+public partial class Program { }

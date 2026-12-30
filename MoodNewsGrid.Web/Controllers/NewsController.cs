@@ -1,91 +1,70 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 using MoodNewsGrid.Core.Interfaces;
 using MoodNewsGrid.Core.Models;
+using MoodNewsGrid.Web.Models;
 
 namespace MoodNewsGrid.Web.Controllers;
 
-public class NewsController(INewsService newsService) : Controller
+public sealed class NewsController(INewsService newsService, NewsRuntime runtime) : Controller
 {
-    // GET /News?mood=Joyful
-    public async Task<IActionResult> Index(
-        Mood mood = Mood.Neutral,
-        CancellationToken ct = default)
+    [HttpGet]
+    public async Task<IActionResult> Index(Mood mood = Mood.Neutral, int page = 1,
+        string? search = null, string? source = null, CancellationToken ct = default)
     {
-        var news = await newsService.GetAllAsync(ct);
-
-        ViewBag.SelectedMood = mood;
-        ViewBag.AllMoods = Enum.GetValues<Mood>();
-
-        // Для каждой новости получаем рерайт выбранного настроения.
-        // Если его ещё нет в БД — он будет создан через LLM.
-        var rewrites = new Dictionary<Guid, NewsRewrite?>();
-        var rateLimited = false;
-
-        foreach (var item in news)
-        {
-            // Как только один раз словили 429 — дальше по списку LLM не дёргаем,
-            // чтобы не усугублять ситуацию. Для оставшихся новостей просто нет рерайта,
-            // вьюха покажет оригинальный текст с пометкой.
-            if (rateLimited)
-            {
-                rewrites[item.Id] = null;
-                continue;
-            }
-
-            try
-            {
-                rewrites[item.Id] = await newsService.GetOrCreateRewriteAsync(item.Id, mood, ct);
-            }
-            catch (LlmRateLimitException)
-            {
-                rateLimited = true;
-                rewrites[item.Id] = null;
-            }
-        }
-
-        ViewBag.Rewrites = rewrites;
-        ViewBag.RateLimited = rateLimited;
-
-        return View(news);
+        if (!ModelState.IsValid || !Enum.IsDefined(mood)) return BadRequest();
+        search = (search ?? "").Trim();
+        source = (source ?? "").Trim();
+        if (search.Length > 100 || source.Length > 200) return BadRequest();
+        var news = await newsService.GetPageAsync(page, search, source, ct);
+        var sources = await newsService.GetSourcesAsync(ct);
+        return View(new NewsIndexViewModel(news, mood, search, source, sources, runtime.IsDemo));
     }
 
-    // GET /News/Details/{id}?mood=Ironic
-    public async Task<IActionResult> Details(
-        Guid id,
-        Mood mood = Mood.Neutral,
-        CancellationToken ct = default)
+    [HttpGet]
+    public async Task<IActionResult> Details(Guid id, Mood mood = Mood.Neutral, CancellationToken ct = default)
     {
+        if (!ModelState.IsValid || !Enum.IsDefined(mood)) return BadRequest();
         var item = await newsService.GetByIdAsync(id, ct);
+        if (item is null) return NotFound();
+        var rewrite = mood == Mood.Neutral ? null : item.Rewrites.FirstOrDefault(r => r.Mood == mood);
+        return View(new NewsDetailViewModel(item, mood, rewrite, runtime.IsDemo));
+    }
 
-        if (item is null)
-            return NotFound();
-
-        ViewBag.SelectedMood = mood;
-        ViewBag.AllMoods = Enum.GetValues<Mood>();
-
+    [HttpPost]
+    [EnableRateLimiting("generate")]
+    public async Task<IActionResult> Generate(Guid id, Mood mood, CancellationToken ct)
+    {
+        if (!ModelState.IsValid || mood == Mood.Neutral || !Enum.IsDefined(mood)) return BadRequest();
         try
         {
-            ViewBag.Rewrite = await newsService.GetOrCreateRewriteAsync(id, mood, ct);
-            ViewBag.RateLimited = false;
+            await newsService.GetOrCreateRewriteAsync(id, mood, ct);
+            TempData["Success"] = "Версия готова и сохранена в кэше.";
         }
+        catch (KeyNotFoundException) { return NotFound(); }
         catch (LlmRateLimitException ex)
         {
-            // Показываем оригинал вместо переписанного текста и понятное предупреждение,
-            // вместо падения страницы в 500-ю ошибку.
-            ViewBag.Rewrite = null;
-            ViewBag.RateLimited = true;
-            ViewBag.RetryAfterSeconds = ex.RetryAfter?.TotalSeconds;
+            TempData["Warning"] = ex.RetryAfter is { } delay && delay.TotalSeconds > 0
+                ? $"Лимит провайдера исчерпан. Повторите позже (примерно {Math.Ceiling(delay.TotalSeconds)} с)."
+                : "Лимит провайдера исчерпан. Попробуйте позднее.";
         }
-
-        return View(item);
+        catch (LlmUnavailableException ex) { TempData["Warning"] = ex.Message; }
+        return RedirectToAction(nameof(Details), new { id, mood });
     }
 
-    // POST /News/Refresh
     [HttpPost]
+    [EnableRateLimiting("refresh")]
     public async Task<IActionResult> Refresh(CancellationToken ct)
     {
-        await newsService.RefreshNewsAsync(ct);
-
+        try
+        {
+            var added = await newsService.RefreshNewsAsync(ct);
+            TempData["Success"] = added > 0 ? $"Новых материалов: {added}." : "Новых материалов нет.";
+        }
+        catch (NewsFetchUnavailableException)
+        {
+            TempData["Warning"] = "Источники временно недоступны. Уже сохранённые материалы остались в ленте.";
+        }
         return RedirectToAction(nameof(Index));
     }
 }
