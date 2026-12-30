@@ -8,7 +8,7 @@ public sealed class DemoTests
     [Fact]
     public async Task EveryFictionalArticleHasDistinctVariantsWithPreservedFactTokens()
     {
-        var articles = await new DemoNewsFetcher().FetchLatestAsync();
+        var articles = (await new DemoNewsFetcher().FetchLatestAsync()).Items;
         Assert.Equal(8, articles.Count);
         var provider = new DemoMoodRewriter();
         var checker = new RegexFactChecker();

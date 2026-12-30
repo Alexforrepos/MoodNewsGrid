@@ -77,7 +77,7 @@ public sealed class ProviderTests
             """;
         using var http = new HttpClient(new Handler(_ => Json(HttpStatusCode.OK, xml)));
         var fetcher = new RssNewsFetcher(http, Sources(), NullLogger<RssNewsFetcher>.Instance);
-        var item = Assert.Single(await fetcher.FetchLatestAsync());
+        var item = Assert.Single((await fetcher.FetchLatestAsync()).Items);
         Assert.Equal("Hello & world", item.OriginalText);
         Assert.Equal("https://example.invalid/a", item.SourceUrl);
     }
@@ -88,7 +88,9 @@ public sealed class ProviderTests
         const string xml = """<!DOCTYPE rss [<!ENTITY x "unsafe">]><rss version="2.0"><channel><title>&x;</title></channel></rss>""";
         using var http = new HttpClient(new Handler(_ => Json(HttpStatusCode.OK, xml)));
         var fetcher = new RssNewsFetcher(http, Sources(), NullLogger<RssNewsFetcher>.Instance);
-        await Assert.ThrowsAsync<NewsFetchUnavailableException>(() => fetcher.FetchLatestAsync());
+        var failed = await fetcher.FetchLatestAsync();
+        Assert.Empty(failed.Items);
+        Assert.False(Assert.Single(failed.Sources).Available);
         using var cts = new CancellationTokenSource();
         cts.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => fetcher.FetchLatestAsync(cts.Token));

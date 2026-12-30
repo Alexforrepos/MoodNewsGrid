@@ -11,6 +11,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import sys
 import uuid
 
 def sh(*args):
@@ -18,7 +19,7 @@ def sh(*args):
 
 suffix = secrets.token_hex(4)
 net, db, demo, live = ("mood-smoke-" + key + "-" + suffix for key in ("net", "db", "demo", "live"))
-image = os.environ.get("MOODNEWS_IMAGE", "moodnewsgrid:0.1.0-preview")
+image = os.environ.get("MOODNEWS_IMAGE", "moodnewsgrid:0.2.0-preview")
 password = secrets.token_hex(24)
 containers = []
 network = False
@@ -93,11 +94,33 @@ try:
     sh("exec", db, "psql", "-U", "moodnews", "-d", "moodnews", "-v", "ON_ERROR_STOP=1", "-c", query)
     assert "Synthetic migration test" in browse_live("/News?search=Synthetic")
     detail_live = browse_live(f"/News/Details/{article}?mood=Joyful")
-    assert "Создать версию" in detail_live
+    assert "Генерация выключена" in detail_live
     result = browse_live(f"/News/Generate/{article}?mood=Joyful", {"__RequestVerificationToken":token(detail_live)})
     assert "Генерация выключена" in result
     assert sh("exec", db, "psql", "-U", "moodnews", "-d", "moodnews", "-At", "-c", 'SELECT COUNT(*) FROM "NewsRewrites";') == "0"
     print("2. clean PostgreSQL migration, Live reads, generation safely disabled: OK",flush=True)
+    if "--live-rss" in sys.argv:
+        before = browse_live("/News")
+        refreshed = browse_live("/News/Refresh", {"__RequestVerificationToken":token(before)})
+        statuses = re.findall(r"(\d+) из (\d+) доступны", refreshed)
+        if statuses:
+            print("Optional real public RSS check: " + statuses[0][0] + " of " + statuses[0][1] + " sources reachable; LLM disabled.",flush=True)
+        else:
+            print("Optional real public RSS check: no source status rendered.",flush=True)
+    # New app process sharing the test DB; never click Generate in this step.
+    subprocess.run(["docker","rm","-f","-v",live],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,check=True)
+    containers.remove(live)
+    start(live, "--network", net, "-p", "127.0.0.1::8080",
+          "-e", "ASPNETCORE_URLS=http://+:8080", "-e", "News__Mode=Live",
+          "-e", f"ConnectionStrings__Default=Host={db};Database=moodnews;Username=moodnews;Password={password}",
+          "-e", "Llm__Enabled=true", "-e", "Llm__ApiKey=fixture-not-a-real-key", "-e", "Llm__Model=fixture/model",
+          "-e", "Llm__DailyRequestLimit=4", image)
+    with_quota = open_client(live)
+    quota_page = with_quota(f"/News/Details/{article}?mood=Joyful")
+    assert "Запросы сегодня (UTC): 0 из 4" in quota_page
+    assert "Создать версию" in quota_page
+    assert sh("exec", db, "psql", "-U", "moodnews", "-d", "moodnews", "-At", "-c", 'SELECT COUNT(*) FROM "LlmDailyUsage";') == "0"
+    print("3. Live quota indicator, retained DB data after restart, GET does not reserve an attempt: OK",flush=True)
 except Exception:
     for name in (demo, live):
         if name in containers:

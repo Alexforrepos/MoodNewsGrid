@@ -15,8 +15,8 @@ public sealed class NewsServiceTests
         await using var db = new AppDbContext(dbOptions);
         var fetch = new FakeFetcher(new[] { Item("https://example.invalid/a#x"), Item("https://example.invalid/a#y"), Item("javascript:alert(1)") });
         var service = Service(db, fetch, new CountingRewriter(), new NewsOperationGate());
-        Assert.Equal(1, await service.RefreshNewsAsync());
-        Assert.Equal(0, await service.RefreshNewsAsync());
+        Assert.Equal(1, (await service.RefreshNewsAsync()).Added);
+        Assert.Equal(0, (await service.RefreshNewsAsync()).Added);
         Assert.Single(await db.NewsItems.ToListAsync());
     }
 
@@ -73,11 +73,11 @@ public sealed class NewsServiceTests
     private static NewsItem Item(string url, string source = "Test") =>
         new() { Title = "Пример 12", OriginalText = "Условный текст.", SourceUrl = url, SourceName = source, PublishedAt = DateTimeOffset.UtcNow };
     private static NewsService Service(AppDbContext db, INewsFetcher f, IMoodRewriter r, NewsOperationGate gate) =>
-        new(db, f, r, new RegexFactChecker(), gate);
+        new(db, f, r, new RegexFactChecker(), gate, new NewsFeedState());
 
     private sealed class FakeFetcher(IReadOnlyList<NewsItem> items) : INewsFetcher
     {
-        public Task<IReadOnlyList<NewsItem>> FetchLatestAsync(CancellationToken ct = default) => Task.FromResult(items);
+        public Task<NewsFetchBatch> FetchLatestAsync(CancellationToken ct = default) => Task.FromResult(new NewsFetchBatch(items, new[] { new FeedStatus("Test", FeedOutcome.Success, items.Count) }));
     }
 
     internal sealed class CountingRewriter : IMoodRewriter
