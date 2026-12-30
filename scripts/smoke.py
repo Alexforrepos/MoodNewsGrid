@@ -105,6 +105,10 @@ try:
         statuses = re.findall(r"(\d+) из (\d+) доступны", refreshed)
         if statuses:
             print("Optional real public RSS check: " + statuses[0][0] + " of " + statuses[0][1] + " sources reachable; LLM disabled.",flush=True)
+            listing = re.search(r'<ul class="feed-list">(.*?)</ul>', refreshed, flags=re.S)
+            if listing:
+                for source, status in re.findall(r'<li>\s*<span>([^<]+)</span>\s*<span[^>]*>([^<]+)</span>\s*</li>', listing.group(1)):
+                    print("  " + source.strip() + ": " + status.strip(),flush=True)
         else:
             print("Optional real public RSS check: no source status rendered.",flush=True)
     # New app process sharing the test DB; never click Generate in this step.
