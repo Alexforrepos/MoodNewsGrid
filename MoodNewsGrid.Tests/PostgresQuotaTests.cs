@@ -118,6 +118,24 @@ public sealed class PostgresQuotaTests
         Assert.False(await after.TryConsumeAsync(1));
     }
 
+    [PostgresFact]
+    public async Task ConcurrentRefreshAcrossIndependentGatesDoesNotDuplicateArticles()
+    {
+        var opts = TestOptions();
+        await using (var setup = new AppDbContext(opts)) await setup.Database.MigrateAsync();
+        async Task<NewsRefreshReport> Refresh()
+        {
+            await using var db = new AppDbContext(opts);
+            var service = new NewsService(db, new DemoNewsFetcher(), new DemoMoodRewriter(),
+                new RegexFactChecker(), new NewsOperationGate(), new NewsFeedState());
+            return await service.RefreshNewsAsync();
+        }
+        var reports = await Task.WhenAll(Refresh(), Refresh());
+        Assert.Equal(8, reports.Sum(r => r.Added));
+        await using var verify = new AppDbContext(opts);
+        Assert.Equal(8, await verify.NewsItems.CountAsync(n => n.SourceUrl.StartsWith("https://example.invalid/demo/")));
+    }
+
     private static DbContextOptions<AppDbContext> TestOptions()
     {
         var connection = new NpgsqlConnectionStringBuilder(Environment.GetEnvironmentVariable("MOODNEWS_TEST_POSTGRES")!);

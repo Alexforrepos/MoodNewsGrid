@@ -46,6 +46,15 @@ public sealed class NewsService(
                 candidates.TryAdd(url, item);
             }
             if (candidates.Count == 0) return Report(0, 0);
+            // Lock only during DB merge, not while contacting RSS sources.
+            await using var transaction = db.Database.IsNpgsql()
+                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+                : null;
+            if (transaction is not null)
+            {
+                var refreshLock = BinaryPrimitives.ReadInt64LittleEndian(SHA256.HashData(Encoding.UTF8.GetBytes("moodnews:refresh")));
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({refreshLock})", ct);
+            }
             var urls = candidates.Keys.ToArray();
             var existing = (await db.NewsItems.AsNoTracking()
                 .Where(n => urls.Contains(n.SourceUrl)).Select(n => n.SourceUrl).ToListAsync(ct))
@@ -54,6 +63,7 @@ public sealed class NewsService(
             if (added.Count == 0) return Report(0, candidates.Count);
             db.NewsItems.AddRange(added);
             await db.SaveChangesAsync(ct);
+            if (transaction is not null) await transaction.CommitAsync(ct);
             return Report(added.Count, candidates.Count);
         }
         finally { gate.Refresh.Release(); }
