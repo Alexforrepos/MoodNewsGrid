@@ -24,7 +24,8 @@ public sealed class LlmMoodRewriter(HttpClient httpClient, LlmOptions options, L
         if (mood is Mood.Neutral || !Enum.IsDefined(mood))
             throw new ArgumentOutOfRangeException(nameof(mood));
         if (!options.Enabled) throw new LlmUnavailableException("Генерация выключена в настройках Live-режима.");
-        if (string.IsNullOrWhiteSpace(options.ApiKey) || string.IsNullOrWhiteSpace(options.Model))
+        if (string.IsNullOrWhiteSpace(options.ApiKey) || options.ApiKey.Any(char.IsWhiteSpace) ||
+            string.IsNullOrWhiteSpace(options.Model) || options.Model.Length > 200 || string.IsNullOrWhiteSpace(options.BaseUrl))
             throw new LlmUnavailableException("Задайте Llm:ApiKey и Llm:Model для генерации в Live-режиме.");
         if (!Uri.TryCreate(options.BaseUrl.TrimEnd('/') + "/chat/completions", UriKind.Absolute, out var endpoint)
             || endpoint.Scheme != Uri.UriSchemeHttps || !endpoint.Host.Equals("openrouter.ai", StringComparison.OrdinalIgnoreCase) ||

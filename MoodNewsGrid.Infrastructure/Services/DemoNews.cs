@@ -30,21 +30,3 @@ public sealed class DemoNewsFetcher : INewsFetcher
         return Task.FromResult(result);
     }
 }
-
-public sealed class DemoMoodRewriter : IMoodRewriter
-{
-    public Task<string> RewriteAsync(string title, string? originalText, Mood mood, CancellationToken ct = default)
-    {
-        ct.ThrowIfCancellationRequested();
-        var style = mood switch
-        {
-            Mood.Joyful => "Посмотрим на эту новость с оптимизмом.",
-            Mood.Sad => "Прочитаем эту историю в более задумчивом тоне.",
-            Mood.Ironic => "Представим новость с лёгкой иронической интонацией.",
-            Mood.Dramatic => "Представим эту новость с драматической интонацией.",
-            _ => ""
-        };
-        // Keep the source facts unchanged; this is a local style illustration, not generated AI output.
-        return Task.FromResult($"{style}\n\n{title}.\n{originalText}".Trim());
-    }
-}
