@@ -16,6 +16,10 @@
             <div class="top-actions">
                 <span class="mode-pill @(Runtime.IsDemo ? "demo" : "live")">@(Runtime.IsDemo ? "Офлайн-демо" : "Live · RSS")</span>
                 <form method="post" asp-controller="News" asp-action="Refresh">
+                    <input type="hidden" name="mood" value="@(Context.Request.Query["mood"].FirstOrDefault() ?? "Neutral")" />
+                    <input type="hidden" name="search" value="@Context.Request.Query["search"]" />
+                    <input type="hidden" name="source" value="@Context.Request.Query["source"]" />
+                    <input type="hidden" name="sort" value="@(Context.Request.Query["sort"].FirstOrDefault() ?? "Newest")" />
                     <button type="submit" class="btn btn-refresh">↻ Обновить ленту</button>
                 </form>
             </div>
@@ -36,6 +40,6 @@
         }
         @RenderBody()
     </main>
-    <footer class="footer"><span>MoodNewsGrid · 0.1.0</span><span>Стилистическая версия ≠ подтверждённая новость. Сверяйтесь с оригинальным источником.</span></footer>
+    <footer class="footer"><span>MoodNewsGrid · 0.2.0</span><span>Стилистическая версия ≠ подтверждённая новость. Сверяйтесь с оригинальным источником.</span></footer>
 </body>
 </html>

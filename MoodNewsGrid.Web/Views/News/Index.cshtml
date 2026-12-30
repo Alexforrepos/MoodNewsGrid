@@ -12,7 +12,7 @@
     @foreach (var mood in Enum.GetValues<Mood>())
     {
         <a class="mood-btn @(mood == Model.Mood ? "active" : "")" aria-current="@(mood == Model.Mood ? "page" : null)"
-           asp-action="Index" asp-route-mood="@mood" asp-route-search="@Model.Search" asp-route-source="@Model.Source">
+           asp-action="Index" asp-route-mood="@mood" asp-route-search="@Model.Search" asp-route-source="@Model.Source" asp-route-sort="@Model.Sort">
             @MoodLabels.Label(mood)
         </a>
     }
@@ -33,12 +33,45 @@
             }
         </select>
     </div>
+    <div class="field sort-field">
+        <label for="sort">Порядок</label>
+        <select id="sort" name="sort">
+            <option value="Newest" selected="@(Model.Sort == NewsSort.Newest ? "selected" : null)">Сначала новые</option>
+            <option value="Oldest" selected="@(Model.Sort == NewsSort.Oldest ? "selected" : null)">Сначала старые</option>
+        </select>
+    </div>
     <button class="btn btn-primary" type="submit">Найти</button>
     @if (Model.Search.Length > 0 || Model.Source.Length > 0)
     {
-        <a class="clear-filter" asp-action="Index" asp-route-mood="@Model.Mood">Сбросить</a>
+        <a class="clear-filter" asp-action="Index" asp-route-mood="@Model.Mood" asp-route-sort="@Model.Sort">Сбросить</a>
     }
 </form>
+<details class="feed-status" open="@(Model.RefreshStatus?.FailedSources > 0 ? "open" : null)">
+    <summary><strong>Состояние источников</strong>
+        @if (Model.RefreshStatus is { } report)
+        {
+            <span>@report.SuccessfulSources из @report.Sources.Count доступны · @report.CompletedAt.ToString("dd.MM HH:mm") UTC</span>
+        }
+        else
+        {
+            <span>В этой сессии лента ещё не обновлялась</span>
+        }
+    </summary>
+    @if (Model.RefreshStatus is { } status)
+    {
+        <ul class="feed-list">
+            @foreach (var feed in status.Sources)
+            {
+                <li><span>@feed.Source</span><span class="status-chip @(feed.Available ? "accent" : "caution")">@(feed.Available ? $"{feed.Items} анонсов" : "Недоступен")</span></li>
+            }
+        </ul>
+        <p class="muted">Получено уникальных анонсов: @status.FetchedUnique · добавлено: @status.Added. Статус последнего обновления этой сессии.</p>
+    }
+    else
+    {
+        <p class="muted">Нажмите «Обновить ленту», чтобы проверить источники и получить свежие анонсы.</p>
+    }
+</details>
 <div class="section-heading"><h2>Лента</h2><span>@Model.Page.TotalCount материалов · @MoodLabels.Label(Model.Mood)</span></div>
 @if (Model.Page.Items.Count == 0)
 {
@@ -85,12 +118,12 @@ else
     <nav class="pagination" aria-label="Страницы">
         @if (Model.Page.Page > 1)
         {
-            <a class="btn" asp-action="Index" asp-route-page="@(Model.Page.Page - 1)" asp-route-mood="@Model.Mood" asp-route-source="@Model.Source" asp-route-search="@Model.Search">← Назад</a>
+            <a class="btn" asp-action="Index" asp-route-page="@(Model.Page.Page - 1)" asp-route-mood="@Model.Mood" asp-route-source="@Model.Source" asp-route-search="@Model.Search" asp-route-sort="@Model.Sort">← Назад</a>
         }
         <span>Страница @Model.Page.Page из @Model.Page.TotalPages</span>
         @if (Model.Page.Page < Model.Page.TotalPages)
         {
-            <a class="btn" asp-action="Index" asp-route-page="@(Model.Page.Page + 1)" asp-route-mood="@Model.Mood" asp-route-source="@Model.Source" asp-route-search="@Model.Search">Далее →</a>
+            <a class="btn" asp-action="Index" asp-route-page="@(Model.Page.Page + 1)" asp-route-mood="@Model.Mood" asp-route-source="@Model.Source" asp-route-search="@Model.Search" asp-route-sort="@Model.Sort">Далее →</a>
         }
     </nav>
 }

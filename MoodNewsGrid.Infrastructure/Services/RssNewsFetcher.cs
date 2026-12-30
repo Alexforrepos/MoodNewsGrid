@@ -18,59 +18,74 @@ public sealed partial class RssNewsFetcher(
     HttpClient httpClient, IEnumerable<RssFeedSource> feeds, ILogger<RssNewsFetcher> logger) : INewsFetcher
 {
     private const int MaxFeedBytes = 2 * 1024 * 1024;
-    public async Task<IReadOnlyList<NewsItem>> FetchLatestAsync(CancellationToken ct = default)
+    private const int MaxParallel = 3;
+
+    public async Task<NewsFetchBatch> FetchLatestAsync(CancellationToken ct = default)
     {
-        var result = new Dictionary<string, NewsItem>(StringComparer.Ordinal);
-        var succeeded = 0;
-        foreach (var feed in feeds)
+        var sources = feeds.Take(8).ToArray();
+        using var limiter = new SemaphoreSlim(MaxParallel, MaxParallel);
+        var batches = await Task.WhenAll(sources.Select(async source =>
         {
-            ct.ThrowIfCancellationRequested();
-            try
+            await limiter.WaitAsync(ct);
+            try { return await FetchFeedAsync(source, ct); }
+            finally { limiter.Release(); }
+        }));
+        var merged = batches.SelectMany(b => b.Items)
+            .DistinctBy(n => n.SourceUrl, StringComparer.Ordinal).ToArray();
+        return new NewsFetchBatch(merged, batches.Select(b => b.Status).ToArray());
+    }
+
+    private async Task<(List<NewsItem> Items, FeedStatus Status)> FetchFeedAsync(RssFeedSource feed, CancellationToken ct)
+    {
+        var result = new List<NewsItem>();
+        ct.ThrowIfCancellationRequested();
+        try
+        {
+            if (!Uri.TryCreate(feed.Url, UriKind.Absolute, out var endpoint) ||
+                endpoint.Scheme != Uri.UriSchemeHttps || endpoint.UserInfo.Length != 0)
+                return (result, new FeedStatus(feed.Name, FeedOutcome.Unavailable, 0));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(12));
+            using var response = await httpClient.GetAsync(endpoint, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
+            response.EnsureSuccessStatusCode();
+            if (response.Content.Headers.ContentLength > MaxFeedBytes)
+                throw new InvalidDataException("RSS response too large.");
+            await response.Content.LoadIntoBufferAsync(MaxFeedBytes, timeout.Token);
+            await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
+            using var reader = XmlReader.Create(stream, new XmlReaderSettings
             {
-                if (!Uri.TryCreate(feed.Url, UriKind.Absolute, out var endpoint) ||
-                    endpoint.Scheme != Uri.UriSchemeHttps || endpoint.UserInfo.Length != 0)
-                    continue;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                timeout.CancelAfter(TimeSpan.FromSeconds(12));
-                using var response = await httpClient.GetAsync(endpoint, HttpCompletionOption.ResponseHeadersRead, timeout.Token);
-                response.EnsureSuccessStatusCode();
-                if (response.Content.Headers.ContentLength > MaxFeedBytes)
-                    throw new InvalidDataException("RSS response too large.");
-                await response.Content.LoadIntoBufferAsync(MaxFeedBytes, timeout.Token);
-                await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token);
-                using var reader = XmlReader.Create(stream, new XmlReaderSettings
+                DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
+                MaxCharactersInDocument = MaxFeedBytes, MaxCharactersFromEntities = 0
+            });
+            var syndicationFeed = SyndicationFeed.Load(reader);
+            if (syndicationFeed is null) return (result, new FeedStatus(feed.Name, FeedOutcome.Unavailable, 0));
+            foreach (var item in syndicationFeed.Items.Take(20))
+            {
+                ct.ThrowIfCancellationRequested();
+                var title = Text(item.Title?.Text ?? "");
+                if (string.IsNullOrWhiteSpace(title)) continue;
+                var link = item.Links.Where(l => string.IsNullOrEmpty(l.RelationshipType) || l.RelationshipType == "alternate")
+                    .Select(l => l.Uri?.ToString())
+                    .FirstOrDefault(v => NewsSourcePolicy.TryGetHttpUrl(v, out _));
+                if (!NewsSourcePolicy.TryGetHttpUrl(link, out var url)) continue;
+                var summary = Text(item.Summary?.Text ?? title);
+                result.Add(new NewsItem
                 {
-                    DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null,
-                    MaxCharactersInDocument = MaxFeedBytes, MaxCharactersFromEntities = 0
+                    Title = title, OriginalText = string.IsNullOrWhiteSpace(summary) ? title : summary,
+                    SourceUrl = url, SourceName = feed.Name,
+                    PublishedAt = item.PublishDate != default ? item.PublishDate.ToUniversalTime() : DateTimeOffset.UtcNow
                 });
-                var syndicationFeed = SyndicationFeed.Load(reader);
-                if (syndicationFeed is null) continue;
-                succeeded++;
-                foreach (var item in syndicationFeed.Items.Take(20))
-                {
-                    var title = Text(item.Title?.Text ?? "");
-                    if (string.IsNullOrWhiteSpace(title)) continue;
-                    var link = item.Links.Where(l => string.IsNullOrEmpty(l.RelationshipType) || l.RelationshipType == "alternate")
-                        .Select(l => l.Uri?.ToString())
-                        .FirstOrDefault(v => NewsSourcePolicy.TryGetHttpUrl(v, out _));
-                    if (!NewsSourcePolicy.TryGetHttpUrl(link, out var url)) continue;
-                    var summary = Text(item.Summary?.Text ?? title);
-                    result.TryAdd(url, new NewsItem
-                    {
-                        Title = title, OriginalText = string.IsNullOrWhiteSpace(summary) ? title : summary,
-                        SourceUrl = url, SourceName = feed.Name,
-                        PublishedAt = item.PublishDate != default ? item.PublishDate.ToUniversalTime() : DateTimeOffset.UtcNow
-                    });
-                }
             }
-            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
-            catch (Exception ex) when (ex is HttpRequestException or XmlException or InvalidDataException or OperationCanceledException or FormatException or RegexMatchTimeoutException)
-            {
-                logger.LogWarning("RSS source {Source} unavailable ({Reason})", feed.Name, ex.GetType().Name);
-            }
+            result = result.DistinctBy(n => n.SourceUrl, StringComparer.Ordinal).ToList();
+            return (result, new FeedStatus(feed.Name, FeedOutcome.Success, result.Count));
         }
-        if (succeeded == 0) throw new NewsFetchUnavailableException();
-        return result.Values.ToArray();
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+        catch (Exception ex) when (ex is HttpRequestException or XmlException or InvalidDataException or
+                                   OperationCanceledException or FormatException or RegexMatchTimeoutException or ArgumentException)
+        {
+            logger.LogWarning("RSS source {Source} unavailable ({Reason})", feed.Name, ex.GetType().Name);
+            return (new List<NewsItem>(), new FeedStatus(feed.Name, FeedOutcome.Unavailable, 0));
+        }
     }
 
     [GeneratedRegex("<[^>]*>", RegexOptions.CultureInvariant, 100)]

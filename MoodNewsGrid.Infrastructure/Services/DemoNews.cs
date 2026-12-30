@@ -6,7 +6,7 @@ namespace MoodNewsGrid.Infrastructure.Services;
 /// <summary>Fictional offline examples. No external news, networks or LLM requests.</summary>
 public sealed class DemoNewsFetcher : INewsFetcher
 {
-    public Task<IReadOnlyList<NewsItem>> FetchLatestAsync(CancellationToken ct = default)
+    public Task<NewsFetchBatch> FetchLatestAsync(CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var entries = new (string Title, string Text, string Source)[]
@@ -27,6 +27,7 @@ public sealed class DemoNewsFetcher : INewsFetcher
             SourceUrl = $"https://example.invalid/demo/{i + 1}",
             PublishedAt = new DateTimeOffset(2026, 1, 15, 12, 0, 0, TimeSpan.Zero).AddHours(-i)
         }).ToArray();
-        return Task.FromResult(result);
+        var statuses = result.GroupBy(n => n.SourceName).Select(g => new FeedStatus(g.Key, FeedOutcome.Success, g.Count())).ToArray();
+        return Task.FromResult(new NewsFetchBatch(result, statuses));
     }
 }

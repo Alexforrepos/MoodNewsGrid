@@ -4,7 +4,7 @@ namespace MoodNewsGrid.Core.Interfaces;
 
 public interface INewsFetcher
 {
-    Task<IReadOnlyList<NewsItem>> FetchLatestAsync(CancellationToken ct = default);
+    Task<NewsFetchBatch> FetchLatestAsync(CancellationToken ct = default);
 }
 
 public interface IMoodRewriter
@@ -27,8 +27,8 @@ public record NewsPage(IReadOnlyList<NewsItem> Items, int Page, int PageSize, in
 
 public interface INewsService
 {
-    Task<int> RefreshNewsAsync(CancellationToken ct = default);
-    Task<NewsPage> GetPageAsync(int page, string? search, string? source, CancellationToken ct = default);
+    Task<NewsRefreshReport> RefreshNewsAsync(CancellationToken ct = default);
+    Task<NewsPage> GetPageAsync(int page, string? search, string? source, NewsSort sort = NewsSort.Newest, CancellationToken ct = default);
     Task<IReadOnlyList<string>> GetSourcesAsync(CancellationToken ct = default);
     Task<NewsItem?> GetByIdAsync(Guid id, CancellationToken ct = default);
     Task<NewsRewrite> GetOrCreateRewriteAsync(Guid newsItemId, Mood mood, CancellationToken ct = default);

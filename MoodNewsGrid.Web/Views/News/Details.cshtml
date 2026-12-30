@@ -35,7 +35,19 @@ else
         <section class="reading-panel rewritten">
             <p class="eyebrow">@(Model.IsDemo ? "ЛОКАЛЬНАЯ ДЕМОНСТРАЦИЯ" : "СТИЛИЗАЦИЯ ИИ")</p>
             <h2>@MoodLabels.Label(Model.Mood)</h2>
-            @if (Model.Rewrite is null)
+            @if (Model.Quota is { } quota)
+            {
+                <p class="quota-line"><span>Запросы сегодня (UTC): @quota.Used из @quota.Limit</span><progress max="@quota.Limit" value="@Math.Min(quota.Used, quota.Limit)" aria-label="Дневной лимит генерации"></progress></p>
+            }
+            @if (Model.Rewrite is null && !Model.CanGenerate)
+            {
+                <p>Генерация выключена или не настроена в Live-режиме. Исходный анонс доступен слева; просмотр не расходует API.</p>
+            }
+            else if (Model.Rewrite is null && Model.Quota?.Remaining == 0)
+            {
+                <div class="notice warning">Дневной лимит исчерпан. Новые попытки доступны после смены суток UTC.</div>
+            }
+            else if (Model.Rewrite is null)
             {
                 <p>Этой версии ещё нет. Для её создания нажмите кнопку. Открытие страницы не запускает генерацию.</p>
                 <form method="post" asp-action="Generate" asp-route-id="@Model.Item.Id" asp-route-mood="@Model.Mood">

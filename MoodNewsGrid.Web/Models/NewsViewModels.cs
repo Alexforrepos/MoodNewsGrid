@@ -1,9 +1,10 @@
 using MoodNewsGrid.Core.Interfaces;
 using MoodNewsGrid.Core.Models;
+using MoodNewsGrid.Infrastructure.Services;
 
 namespace MoodNewsGrid.Web.Models;
 
-public sealed record NewsRuntime(bool IsDemo);
+public sealed record NewsRuntime(bool IsDemo, bool CanGenerate, int DailyLimit);
 
 public static class MoodLabels
 {
@@ -19,6 +20,6 @@ public static class MoodLabels
 }
 
 public sealed record NewsIndexViewModel(
-    NewsPage Page, Mood Mood, string Search, string Source, IReadOnlyList<string> Sources, bool IsDemo);
+    NewsPage Page, Mood Mood, string Search, string Source, IReadOnlyList<string> Sources, NewsSort Sort, NewsRefreshReport? RefreshStatus, bool IsDemo);
 
-public sealed record NewsDetailViewModel(NewsItem Item, Mood Mood, NewsRewrite? Rewrite, bool IsDemo);
+public sealed record NewsDetailViewModel(NewsItem Item, Mood Mood, NewsRewrite? Rewrite, bool IsDemo, bool CanGenerate, LlmQuotaSnapshot? Quota);

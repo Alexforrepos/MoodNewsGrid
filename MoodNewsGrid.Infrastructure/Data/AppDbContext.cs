@@ -7,9 +7,17 @@ public class AppDbContext(DbContextOptions<AppDbContext> options) : DbContext(op
 {
     public DbSet<NewsItem> NewsItems => Set<NewsItem>();
     public DbSet<NewsRewrite> NewsRewrites => Set<NewsRewrite>();
+    public DbSet<LlmDailyUsage> LlmDailyUsage => Set<LlmDailyUsage>();
 
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
+        modelBuilder.Entity<LlmDailyUsage>(e =>
+        {
+            e.ToTable("LlmDailyUsage", t => t.HasCheckConstraint("CK_LlmDailyUsage_Attempts", "\"Attempts\" >= 0"));
+            e.HasKey(x => x.UtcDay);
+            e.Property(x => x.UtcDay).HasColumnType("date");
+        });
+
         modelBuilder.Entity<NewsItem>(e =>
         {
             e.HasKey(x => x.Id);

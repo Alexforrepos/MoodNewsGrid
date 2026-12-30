@@ -16,7 +16,7 @@ public sealed class LlmOptions
     public string Model { get; set; } = "";
 }
 
-public sealed class LlmMoodRewriter(HttpClient httpClient, LlmOptions options, LlmRequestBudget budget) : IMoodRewriter
+public sealed class LlmMoodRewriter(HttpClient httpClient, LlmOptions options, ILlmRequestBudget budget) : IMoodRewriter
 {
     private const int MaxResponseBytes = 256 * 1024;
     public async Task<string> RewriteAsync(string title, string? originalText, Mood mood, CancellationToken ct = default)
@@ -67,7 +67,7 @@ public sealed class LlmMoodRewriter(HttpClient httpClient, LlmOptions options, L
         };
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
         ct.ThrowIfCancellationRequested();
-        if (!budget.TryConsume(options.DailyRequestLimit))
+        if (!await budget.TryConsumeAsync(options.DailyRequestLimit, ct))
             throw new LlmUnavailableException("Дневной лимит запросов приложения исчерпан.");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(40));

@@ -17,7 +17,7 @@ namespace MoodNewsGrid.Infrastructure.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.1")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -92,6 +92,22 @@ namespace MoodNewsGrid.Infrastructure.Migrations
                         .IsUnique();
 
                     b.ToTable("NewsRewrites");
+                });
+
+            modelBuilder.Entity("MoodNewsGrid.Infrastructure.Data.LlmDailyUsage", b =>
+                {
+                    b.Property<DateOnly>("UtcDay")
+                        .HasColumnType("date");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.HasKey("UtcDay");
+
+                    b.ToTable("LlmDailyUsage", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_LlmDailyUsage_Attempts", "\"Attempts\" >= 0");
+                        });
                 });
 
             modelBuilder.Entity("MoodNewsGrid.Core.Models.NewsRewrite", b =>

@@ -1,4 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using System.Buffers.Binary;
+using System.Security.Cryptography;
+using System.Text;
 using MoodNewsGrid.Core.Interfaces;
 using MoodNewsGrid.Core.Models;
 using MoodNewsGrid.Infrastructure.Data;
@@ -11,16 +14,23 @@ public sealed class NewsService(
     INewsFetcher fetcher,
     IMoodRewriter rewriter,
     IFactChecker factChecker,
-    NewsOperationGate gate) : INewsService
+    NewsOperationGate gate, NewsFeedState state) : INewsService
 {
     private const int PageSize = 12;
 
-    public async Task<int> RefreshNewsAsync(CancellationToken ct = default)
+    public async Task<NewsRefreshReport> RefreshNewsAsync(CancellationToken ct = default)
     {
         await gate.Refresh.WaitAsync(ct);
         try
         {
-            var fetched = await fetcher.FetchLatestAsync(ct);
+            var batch = await fetcher.FetchLatestAsync(ct);
+            var fetched = batch.Items;
+            NewsRefreshReport Report(int added, int fetchedUnique)
+            {
+                var report = new NewsRefreshReport(added, fetchedUnique, batch.Sources.ToArray(), DateTimeOffset.UtcNow);
+                state.Record(report);
+                return report;
+            }
             var candidates = new Dictionary<string, NewsItem>(StringComparer.Ordinal);
             foreach (var item in fetched)
             {
@@ -35,21 +45,21 @@ public sealed class NewsService(
                 item.FetchedAt = item.FetchedAt.ToUniversalTime();
                 candidates.TryAdd(url, item);
             }
-            if (candidates.Count == 0) return 0;
+            if (candidates.Count == 0) return Report(0, 0);
             var urls = candidates.Keys.ToArray();
             var existing = (await db.NewsItems.AsNoTracking()
                 .Where(n => urls.Contains(n.SourceUrl)).Select(n => n.SourceUrl).ToListAsync(ct))
                 .ToHashSet(StringComparer.Ordinal);
             var added = candidates.Values.Where(n => !existing.Contains(n.SourceUrl)).ToList();
-            if (added.Count == 0) return 0;
+            if (added.Count == 0) return Report(0, candidates.Count);
             db.NewsItems.AddRange(added);
             await db.SaveChangesAsync(ct);
-            return added.Count;
+            return Report(added.Count, candidates.Count);
         }
         finally { gate.Refresh.Release(); }
     }
 
-    public async Task<NewsPage> GetPageAsync(int page, string? search, string? source, CancellationToken ct = default)
+    public async Task<NewsPage> GetPageAsync(int page, string? search, string? source, NewsSort sort = NewsSort.Newest, CancellationToken ct = default)
     {
         var query = db.NewsItems.AsNoTracking();
         if (!string.IsNullOrWhiteSpace(search))
@@ -62,8 +72,9 @@ public sealed class NewsService(
             query = query.Where(n => n.SourceName == source);
         var total = await query.CountAsync(ct);
         page = Math.Clamp(page, 1, Math.Max(1, (int)Math.Ceiling(total / (double)PageSize)));
-        var items = await query.Include(n => n.Rewrites)
-            .OrderByDescending(n => n.PublishedAt).ThenBy(n => n.Id)
+        var including = query.Include(n => n.Rewrites);
+        var ordered = sort == NewsSort.Oldest ? including.OrderBy(n => n.PublishedAt) : including.OrderByDescending(n => n.PublishedAt);
+        var items = await ordered.ThenBy(n => n.Id)
             .Skip((page - 1) * PageSize).Take(PageSize).ToListAsync(ct);
         foreach (var item in items) Recheck(item);
         return new NewsPage(items, page, PageSize, total);
@@ -100,6 +111,21 @@ public sealed class NewsService(
                 .FirstOrDefaultAsync(r => r.NewsItemId == newsItemId && r.Mood == mood, ct);
             if (existing is not null && mood != Mood.Neutral) return existing;
 
+            // Database-scoped advisory lock protects the same cache key across web instances.
+            // ReadCommitted is intentional: after waiting, see the previous worker's committed rewrite.
+            await using var transaction = mood != Mood.Neutral && db.Database.IsNpgsql()
+                ? await db.Database.BeginTransactionAsync(System.Data.IsolationLevel.ReadCommitted, ct)
+                : null;
+            if (transaction is not null)
+            {
+                var hash = SHA256.HashData(Encoding.UTF8.GetBytes($"{newsItemId:N}:{(int)mood}"));
+                var lockKey = BinaryPrimitives.ReadInt64LittleEndian(hash);
+                await db.Database.ExecuteSqlInterpolatedAsync($"SELECT pg_advisory_xact_lock({lockKey})", ct);
+                existing = await db.NewsRewrites.AsNoTracking()
+                    .FirstOrDefaultAsync(r => r.NewsItemId == newsItemId && r.Mood == mood, ct);
+                if (existing is not null) return existing;
+            }
+
             var item = await db.NewsItems.AsNoTracking().FirstOrDefaultAsync(n => n.Id == newsItemId, ct)
                 ?? throw new KeyNotFoundException("Новость не найдена.");
             // A neutral view is simply the source excerpt; never generate or persist a rewrite.
@@ -121,10 +147,12 @@ public sealed class NewsService(
             try
             {
                 await db.SaveChangesAsync(ct);
+                if (transaction is not null) await transaction.CommitAsync(ct);
             }
             catch (DbUpdateException ex) when (ex.InnerException is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation })
             {
-                // Another process may have won the DB insert. A single process also prevents duplicate provider calls.
+                // Defensive fallback for older instances that do not take the advisory lock.
+                if (transaction is not null) await transaction.RollbackAsync(ct);
                 db.Entry(rewrite).State = EntityState.Detached;
                 return await db.NewsRewrites.AsNoTracking()
                     .SingleAsync(r => r.NewsItemId == item.Id && r.Mood == mood, ct);
