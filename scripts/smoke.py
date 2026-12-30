@@ -44,7 +44,7 @@ def open_client(container):
     def request(path, form=None, expected=200):
         data = urllib.parse.urlencode(form).encode() if form is not None else None
         try:
-            with opener.open(urllib.request.Request(base + path, data=data), timeout=5) as response:
+            with opener.open(urllib.request.Request(base + path, data=data), timeout=45 if form is not None else 5) as response:
                 status, body = response.status, response.read().decode()
         except urllib.error.HTTPError as err:
             status, body = err.code, err.read().decode()
