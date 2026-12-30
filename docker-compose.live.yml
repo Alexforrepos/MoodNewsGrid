@@ -1,0 +1,27 @@
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: moodnews
+      POSTGRES_USER: moodnews
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U moodnews -d moodnews"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+  web:
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      News__Mode: "Live"
+      ConnectionStrings__Default: "Host=postgres;Port=5432;Database=moodnews;Username=moodnews;Password=${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}"
+      Llm__Enabled: "${LLM_ENABLED:-false}"
+      Llm__ApiKey: "${OPENROUTER_API_KEY:-}"
+      Llm__Model: "${OPENROUTER_MODEL:-}"
+      Llm__DailyRequestLimit: "${LLM_DAILY_REQUEST_LIMIT:-20}"
+volumes:
+  pgdata:

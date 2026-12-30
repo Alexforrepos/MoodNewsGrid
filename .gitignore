@@ -485,3 +485,9 @@ $RECYCLE.BIN/
 .env
 .env.*
 !.env.example
+# Local deployment credentials and generated outputs
+.env
+.env.*
+!.env.example
+artifacts/
+TestResults/
