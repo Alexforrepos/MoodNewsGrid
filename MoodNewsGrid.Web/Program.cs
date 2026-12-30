@@ -73,6 +73,14 @@ await using (var scope = app.Services.CreateAsyncScope())
 }
 
 app.UseExceptionHandler("/error");
+app.Use(async (context, next) =>
+{
+    context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+    context.Response.Headers["Referrer-Policy"] = "no-referrer";
+    context.Response.Headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()";
+    context.Response.Headers["Content-Security-Policy"] = "default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'";
+    await next();
+});
 app.UseStaticFiles();
 app.UseRouting();
 app.UseRateLimiter();

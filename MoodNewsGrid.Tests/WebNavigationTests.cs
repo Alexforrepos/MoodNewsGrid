@@ -17,6 +17,18 @@ public sealed class WebNavigationTests
     }
 
     [Fact]
+    public async Task PagesSendLocalOnlySecurityHeaders()
+    {
+        using var factory = new WebApplicationFactory<Program>();
+        using var http = factory.CreateClient();
+        using var response = await http.GetAsync("/News");
+        response.EnsureSuccessStatusCode();
+        Assert.Contains("script-src 'none'", response.Headers.GetValues("Content-Security-Policy").Single());
+        Assert.Equal("no-referrer", response.Headers.GetValues("Referrer-Policy").Single());
+        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+    }
+
+    [Fact]
     public async Task MissingArticleReturns404AndGenerationIsNotGet()
     {
         using var factory = new WebApplicationFactory<Program>();
